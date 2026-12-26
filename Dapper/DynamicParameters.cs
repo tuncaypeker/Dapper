@@ -5,6 +5,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Threading;
 
 namespace Dapper
 {
@@ -14,9 +15,15 @@ namespace Dapper
     public partial class DynamicParameters : SqlMapper.IDynamicParameters, SqlMapper.IParameterLookup, SqlMapper.IParameterCallbacks
     {
         internal const DbType EnumerableMultiParameter = (DbType)(-1);
-        private static readonly Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCache = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
+        private static Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCache = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
         private readonly Dictionary<string, ParamInfo> parameters = new Dictionary<string, ParamInfo>();
         private List<object>? templates;
+
+        internal static void PurgeQueryCache()
+        {
+            // In-flight binders may finish using the old cache without repopulating the new one.
+            Interlocked.Exchange(ref paramReaderCache, new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>());
+        }
 
         object? SqlMapper.IParameterLookup.this[string name] =>
             parameters.TryGetValue(name, out ParamInfo? param) ? param.Value : null;
@@ -189,13 +196,13 @@ namespace Dapper
                 {
                     var newIdent = identity.ForDynamicParameters(template.GetType());
                     Action<IDbCommand, object> appender;
-
-                    lock (paramReaderCache)
+                    var cache = Volatile.Read(ref paramReaderCache);
+                    lock (cache)
                     {
-                        if (!paramReaderCache.TryGetValue(newIdent, out appender!))
+                        if (!cache.TryGetValue(newIdent, out appender!))
                         {
                             appender = SqlMapper.CreateParamInfoGenerator(newIdent, true, RemoveUnused, literals);
-                            paramReaderCache[newIdent] = appender;
+                            cache[newIdent] = appender;
                         }
                     }
 
